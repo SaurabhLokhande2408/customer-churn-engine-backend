@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+pydantic
+
+numpy
+pandas
+scikit-learn
+xgboost
+catboost
+lightgbm
+matplotlib
+seaborn
+joblib
