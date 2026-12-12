@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.routers import ensemble, training
 from backend.app.routers import logs
-from backend.app.routers import training, ensemble, logs, metrics
+from backend.app.routers import training, ensemble, logs, metrics, session
 
 app = FastAPI(
     title="Customer Churn Prediction API",
@@ -50,3 +50,4 @@ app.include_router(training.router)
 app.include_router(ensemble.router)
 app.include_router(logs.router)
 app.include_router(metrics.router)
+app.include_router(session.router)
