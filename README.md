@@ -1,159 +1,334 @@
-# Customer Churn Prediction Engine (Backend)
+# MEOW — Model Evaluation & Optimization Workbench
 
-A FastAPI-powered Machine Learning backend for telecom customer churn prediction, model benchmarking, hyperparameter tuning, and ensemble evaluation. Designed to run as a single-worker ASGI service with isolated, cancellable child-process ML execution, real-time WebSocket log streaming, and full session lifecycle reset.
-
----
-
-## Key Features
-
-- **End-to-End ML Pipeline (`src/` + `main.py`):**
-  - Leakage-free `80/20` stratified train/test split before feature engineering.
-  - Trains and cross-validates **9 baseline classifiers** (KNN, Logistic Regression, Decision Tree, Random Forest, SVM, Naive Bayes, XGBoost, CatBoost, LightGBM).
-  - Performs 5-fold `RandomizedSearchCV` (`n_iter=30`, optimizing `average_precision` and `roc_auc`) on **5 priority models** (XGBoost, CatBoost, LightGBM, Random Forest, Logistic Regression).
-  - Builds and evaluates **Soft Voting** (XGBoost + CatBoost + LightGBM) and **Stacking** (XGBoost + KNN + Logistic Regression + Random Forest with Logistic Regression meta-learner) ensembles.
-- **Cancellable Child-Process Execution (`multiprocessing` `spawn`):**
-  - Heavy training and ensemble jobs run in an isolated spawned child process protected by a shared mutual-exclusion lock (`job_execution_lock`) and generation token (`session_version`).
-  - Supports instant termination (`SIGTERM` → 2.5s grace → `SIGKILL`) to immediately stop CPU-intensive fits and release RAM.
-- **Real-Time Log Streaming (`WS /ws/logs` & `GET /api/logs`):**
-  - Child processes stream stdout/stderr to `logs.txt`, which is tailed over WebSocket (at `0.3s` intervals) and via REST.
-- **Session Reset & Artifact Cleanup (`POST /api/session/close`, `POST /api/reset`):**
-  - Idempotent, `navigator.sendBeacon()` / `fetch(..., { keepalive: true })`-compatible endpoint that terminates any active job, resets in-memory state, deletes generated `.pkl`/log/report artifacts (preserving source code and `dataset/data/telco.csv`), and notifies connected WebSocket clients.
-- **Dynamic CORS:**
-  - Supports local development (`localhost:3000`, `localhost:5173`) out of the box plus comma-separated production origins via `ALLOWED_ORIGINS`.
+**MEOW (Model Evaluation & Optimization Workbench)** is a modular, full-stack machine learning experimentation platform built around Telecom Customer Churn Prediction. Rather than serving as a simple single-model inference endpoint, MEOW is engineered to run, benchmark, cross-validate, optimize, and compare multiple classification algorithms and ensemble architectures through an interactive web dashboard backed by a cancellable FastAPI execution engine.
 
 ---
 
-## Project Structure
+## Table of Contents
+- [Project Overview](#project-overview)
+- [1. Machine Learning Pipeline](#1-machine-learning-pipeline)
+- [2. Baseline Models](#2-baseline-models)
+- [3. Hyperparameter Optimization](#3-hyperparameter-optimization)
+- [4. Baseline Performance](#4-baseline-performance)
+- [5. Tuned Model Results](#5-tuned-model-results)
+- [6. Ensemble Learning](#6-ensemble-learning)
+- [7. Evaluation Methodology](#7-evaluation-methodology)
+- [8. Dataset](#8-dataset)
+- [9. Technology Stack](#9-technology-stack)
+- [10. Application Features & API Reference](#10-application-features--api-reference)
+- [11. Deployment Architecture](#11-deployment-architecture)
+- [12. Project Structure](#12-project-structure)
+- [Local Setup & Running](#local-setup--running)
+- [Known Limitations & Future Improvements](#known-limitations--future-improvements)
+
+---
+
+## Project Overview
+
+MEOW focuses on the complete **ML experimentation lifecycle**:
+- **Baseline Benchmarking:** Training 9 distinct classifiers under a unified train/test split and 5-fold cross-validation.
+- **Hyperparameter Optimization:** Systematic search across 5 priority algorithms using `RandomizedSearchCV` with `average_precision` as the refit objective.
+- **Ensemble Learning:** Combining complementary base learners via Soft Voting and Stacking.
+- **Live Experimentation Control:** Triggering training or ensemble runs from an interactive frontend, streaming real-time logs over WebSockets, inspecting metrics, and instantly cancelling/resetting active jobs to free compute resources.
+
+> **Scope Note:** MEOW is an experimentation and evaluation workbench, not a production-grade automated customer retention system.
+
+---
+
+## 1. Machine Learning Pipeline
+
+```mermaid
+flowchart LR
+    A["Dataset (telco.csv)"] --> B["Data Preprocessing"]
+    B --> C["Train-Test Split (80/20 Stratified)"]
+    C --> D["Feature Engineering (Fit on Train)"]
+    D --> E["Baseline Model Training (9 Models)"]
+    E --> F["5-Fold Cross-Validation"]
+    F --> G["Hyperparameter Optimization (RandomizedSearchCV)"]
+    G --> H["Ensemble Learning (Soft Voting & Stacking)"]
+    H --> I["Model Evaluation"]
+    I --> J["Interactive Dashboard"]
+```
+
+### Pipeline Stages
+1. **Data Preprocessing (`src/preprocessing.py`):** Constant imputation (`fill_value="Unknown"`) for missing values in `Internet Type` and `Offer`.
+2. **Train-Test Split (`main.py`):** Stratified `80/20` split (`random_state=42`) on `Churn Label`.
+3. **Feature Engineering (`src/feature_engineering.py`):** Fitted on `train_df` and applied to `test_df` to prevent feature-encoding leakage:
+   - `LabelEncoder` for binary/ordinal categorical columns and `Churn Label`.
+   - Drops non-predictive identifiers and post-churn leakage columns (`Customer ID`, `Churn Category`, `Churn Reason`, `Churn Score`, `Satisfaction Score`, `Customer Status`, `Total Revenue`, etc.).
+   - `OneHotEncoder(drop="first", sparse_output=False, handle_unknown="ignore")` for multi-class categorical columns (`Country`, `State`, `Quarter`, `Offer`, `Phone Service`, `Internet Type`, `Contract`, `Payment Method`).
+4. **Feature Scaling (`src/train.py`, `src/cross_validation.py`):** `StandardScaler` applied to distance/margin/linear models (`KNN`, `Logistic Regression`, `SVM`), fitted inside each CV fold during cross-validation.
+
+---
+
+## 2. Baseline Models
+
+MEOW benchmarks **nine classification algorithms** (`src/train.py`) spanning linear, distance-based, tree-based, kernel, probabilistic, and gradient-boosted families:
+
+1. **Logistic Regression** (scaled)
+2. **K-Nearest Neighbors (KNN)** (`n_neighbors=5`, scaled)
+3. **Decision Tree** (unscaled)
+4. **Random Forest** (`n_estimators=100`, unscaled)
+5. **Support Vector Machine (SVM)** (RBF kernel, `probability=True`, scaled)
+6. **Naive Bayes** (`GaussianNB`, unscaled)
+7. **XGBoost** (`n_estimators=200`, `learning_rate=0.05`, `max_depth=5`)
+8. **CatBoost** (`iterations=200`, `learning_rate=0.05`, `depth=6`)
+9. **LightGBM** (`n_estimators=200`, `learning_rate=0.05`, `max_depth=-1`)
+
+**Why Baseline Benchmarking Matters:** Establishing untuned baselines across diverse model families reveals how linear, kernel, and tree-based inductive biases behave on the same split, sets a performance floor, and identifies which model families warrant expensive hyperparameter search.
+
+---
+
+## 3. Hyperparameter Optimization
+
+MEOW uses `RandomizedSearchCV` (`src/hyperparameter_tuning.py`) on **5 priority models** (XGBoost, CatBoost, LightGBM, Random Forest, and Logistic Regression):
+
+- **Cross-Validation:** 5-fold `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)`
+- **Search Budget:** `n_iter=30` randomized candidates per model
+- **Models Optimized:** 5 models
+- **Total Model Fits:** `5 models × 30 candidates × 5 folds = 750 total fits`
+- **Scoring & Refit Metric:** Computes both `average_precision` and `roc_auc`, refitting the best estimator on **`average_precision` (PR-AUC)**
+
+**Why Randomized Search + Average Precision:** Randomized search samples broad hyperparameter spaces (regularization, depth, learning rate, subsampling) far more efficiently than exhaustive grid search, while refitting on `average_precision` prioritizes minority-class (`Churn = 1`) ranking quality rather than raw accuracy.
+
+---
+
+## 4. Baseline Performance
+
+Evaluated on the stratified holdout test set (`1,409` samples):
+
+| Model | Accuracy | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|
+| KNN | 80.06% | 61.65% | 65.78% | 63.65% |
+| Logistic Regression | 84.53% | 73.08% | 66.04% | 69.38% |
+| Decision Tree | 78.85% | 59.27% | 64.97% | 61.99% |
+| Random Forest | 83.96% | 75.52% | 58.56% | 65.96% |
+| SVM | 84.67% | 75.82% | 62.03% | 68.24% |
+| Naive Bayes | 73.31% | 49.84% | 84.22% | 62.62% |
+| XGBoost | 85.73% | 75.67% | 68.18% | 71.73% |
+| CatBoost | 85.66% | 76.71% | 66.04% | 70.98% |
+| LightGBM | 85.45% | 74.78% | 68.18% | 71.33% |
+
+- **Baseline XGBoost ROC-AUC:** `91.46%`
+
+---
+
+## 5. Tuned Model Results
+
+Test-set evaluation after `RandomizedSearchCV` (`refit="average_precision"`):
+
+| Model | F1 | ROC-AUC | PR-AUC |
+|---|---:|---:|---:|
+| XGBoost | 70.55% | 91.27% | 79.09% |
+| CatBoost | 70.07% | 91.30% | 78.92% |
+| LightGBM | 70.07% | 91.16% | 78.63% |
+| Random Forest | 68.15% | 89.99% | 76.10% |
+| Logistic Regression | 69.58% | 90.38% | 77.31% |
+
+- **Best Cross-Validation Average Precision:** **CatBoost — `79.53%`**
+
+> **Baseline vs. Tuned Observation:** Hyperparameter tuning does **not** automatically improve every test-set metric. For example, Random Forest F1 improved from `65.96%` to `68.15%` and Logistic Regression F1 ticked up from `69.38%` to `69.58%`, whereas XGBoost, CatBoost, and LightGBM showed slightly lower test F1 at the default `0.5` threshold compared to their untuned runs—reflecting that `RandomizedSearchCV` optimized 5-fold CV `average_precision` (threshold-independent ranking) rather than test-set F1.
+
+---
+
+## 6. Ensemble Learning
+
+MEOW implements two ensemble strategies in `src/ensemble.py`:
+
+### Soft Voting Classifier
+Combines the three tuned gradient-boosted models:
+- **XGBoost** + **CatBoost** + **LightGBM**
+
+Uses `predict_proba` from each model, averages the predicted churn probabilities (`np.mean(model_probabilities, axis=0)`), and classifies `>= 0.5` as churn.
+
+**Verified Soft Voting Results:**
+- **Accuracy:** `85.24%`
+- **Precision:** `75.62%`
+- **Recall:** `65.51%`
+- **F1-score:** `70.20%`
+- **ROC-AUC:** `91.35%`
+- **PR-AUC:** `79.06%`
+
+### Stacking Classifier
+Combines diverse model families using `sklearn.ensemble.StackingClassifier`:
+- **Base Learners:** XGBoost, KNN, Logistic Regression, Random Forest
+- **Meta-Learner:** `LogisticRegression(max_iter=5000)`
+- **Configuration:** 5-fold `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)`, `stack_method="predict_proba"`, `passthrough=False` (default)
+
+**How Stacking Works:** Instead of averaging predictions directly, 5-fold cross-validation generates out-of-fold probability predictions from each base learner. The meta-learner (`LogisticRegression`) trains on those out-of-fold probabilities to learn how to optimally weight and combine the strengths of tree-based, linear, and distance-based learners.
+
+---
+
+## 7. Evaluation Methodology
+
+Because telecom churn datasets are **class-imbalanced** (~26.5% churners in the test split), relying on a single metric like Accuracy can be misleading (a naive majority-class classifier would score ~73.5% accuracy while catching 0% of churners). MEOW reports multiple complementary metrics (`src/evaluation.py`, `src/ensemble.py`):
+
+- **Accuracy:** Overall fraction of correct predictions.
+- **Precision:** Of customers predicted to churn, how many actually churned (controls false-positive retention outreach).
+- **Recall:** Of actual churners, how many were identified (controls missed churners / false negatives).
+- **F1-Score:** Harmonic mean of Precision and Recall at the `0.5` decision threshold.
+- **ROC-AUC:** Threshold-independent ranking ability across True Positive Rate vs. False Positive Rate.
+- **PR-AUC (Average Precision):** Precision-Recall trade-off across thresholds; particularly informative for imbalanced minority-class problems.
+- **Confusion Matrix:** Exact `TN`, `FP`, `FN`, `TP` counts.
+- **Classification Report:** Per-class Precision, Recall, F1, and support.
+
+---
+
+## 8. Dataset
+
+- **Source File:** `dataset/data/telco.csv` (Telecom Customer Churn)
+- **Full Dataset:** `7,043` rows × `50` raw columns
+- **Holdout Test Set (20% stratified split):**
+  - **Total samples:** `1,409`
+  - **Non-churn (`Class 0`):** `1,035`
+  - **Churn (`Class 1`):** `374`
+
+---
+
+## 9. Technology Stack
+
+| Layer | Technologies |
+|---|---|
+| **Frontend** | React, Vite |
+| **Backend** | Python (3.11), FastAPI, Uvicorn |
+| **Machine Learning** | Scikit-learn, XGBoost, CatBoost, LightGBM |
+| **Data Processing** | Pandas, NumPy |
+| **Communication** | REST APIs, WebSockets |
+| **Deployment** | AWS EC2 (`t3.small`, Ubuntu), Vercel, Caddy, Let's Encrypt, `systemd` |
+
+---
+
+## 10. Application Features & API Reference
+
+### Platform Capabilities
+- Interactive ML dashboard with API-driven frontend/backend integration
+- On-demand model training & hyperparameter optimization execution
+- Baseline model comparison & ensemble model evaluation
+- Performance visualization from `/api/metrics`
+- Real-time training & evaluation log streaming over WebSockets (`/ws/logs`)
+- Backend health monitoring (`/api/health`)
+- Instant training/ensemble job cancellation, state reset, and artifact cleanup (`/api/session/close`, `/api/reset`)
+
+### API & WebSocket Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health` | Health check (`{"status": "healthy", ...}`) |
+| `POST` | `/api/training/start` | Starts training + tuning in an isolated `spawn` child process (`409` if any job is active) |
+| `GET` | `/api/training/status` | Returns `{"status": "idle" \| "running" \| "completed" \| "failed", "result": ..., "error": ...}` |
+| `GET` | `/api/ensemble/artifacts` | Checks if `models/tuned_ensemble_models.pkl` is present |
+| `POST` | `/api/ensemble/start` | Starts Soft Voting + Stacking evaluation in a `spawn` child process (`409` if missing artifact or job active) |
+| `GET` | `/api/ensemble/status` | Returns ensemble job status and serialized metrics |
+| `GET` | `/api/metrics` | Returns `soft_voting` and `stacking` metrics once ensemble evaluation completes |
+| `GET` | `/api/logs?limit=100` | Returns the latest `1`–`1000` lines from `logs.txt` |
+| `WS` | `/ws/logs` | Streams `logs.txt` updates in real time and broadcasts `session_reset` events |
+| `POST` | `/api/session/close` | Terminates/kills active child process (`SIGTERM` → `SIGKILL`), resets state, cleans generated artifacts, notifies WS clients (`200` idempotent; supports `sendBeacon` / `fetch keepalive`) |
+| `POST` | `/api/reset` | Alias for `POST /api/session/close` |
+
+---
+
+## 11. Deployment Architecture
+
+```mermaid
+flowchart LR
+    U["User Browser (React + Vite on Vercel HTTPS)"] -->|"REST (HTTPS) & WS (WSS)"| C["Caddy Reverse Proxy (Let's Encrypt SSL)"]
+    C -->|"127.0.0.1:8000"| F["FastAPI + Uvicorn (--workers 1, systemd on EC2 t3.small)"]
+    F -->|"multiprocessing (spawn)"| W["Isolated ML Child Process (XGBoost / CatBoost / LightGBM / Sklearn)"]
+    W -->|"Writes"| L["logs.txt & models/*.pkl"]
+    F -->|"Tails logs.txt"| U
+```
+
+- **Frontend (Vercel):** Hosts the React + Vite UI over HTTPS. Fires `POST /api/session/close` via `navigator.sendBeacon()` or `fetch(..., { keepalive: true })` on tab/session close.
+- **Reverse Proxy (Caddy + Let's Encrypt):** Terminates HTTPS/WSS TLS on EC2 and proxies REST + WebSocket traffic to `127.0.0.1:8000`.
+- **Backend (AWS EC2 `t3.small`, Ubuntu, `systemd`):** Runs Uvicorn with `--workers 1` (required for shared in-memory state and process handles) and `ALLOWED_ORIGINS` configured for the Vercel domain.
+
+See [`EC2_DEPLOYMENT.md`](EC2_DEPLOYMENT.md) for server setup, swap sizing (`2 GB`), and `systemd` service configuration.
+
+---
+
+## 12. Project Structure
 
 ```text
 customer-churn-engine-backend-migration/
 ├── backend/
 │   ├── app/
-│   │   ├── core/
-│   │   │   └── config.py               # BASE_DIR, MODEL_DIR, LOG_FILE, API metadata
+│   │   ├── core/config.py                  # BASE_DIR, MODEL_DIR, LOG_FILE
 │   │   ├── routers/
-│   │   │   ├── ensemble.py             # /api/ensemble/* endpoints
-│   │   │   ├── logs.py                 # /api/logs & /ws/logs WebSocket + reset broadcast
-│   │   │   ├── metrics.py              # /api/metrics endpoint
-│   │   │   ├── session.py              # /api/session/close & /api/reset endpoints
-│   │   │   └── training.py             # /api/training/* endpoints
-│   │   ├── schemas/
-│   │   │   └── request.py              # Pydantic request schemas
+│   │   │   ├── ensemble.py                 # /api/ensemble/*
+│   │   │   ├── logs.py                     # /api/logs & /ws/logs
+│   │   │   ├── metrics.py                  # /api/metrics
+│   │   │   ├── session.py                  # /api/session/close & /api/reset
+│   │   │   └── training.py                 # /api/training/*
+│   │   ├── schemas/request.py              # Pydantic schemas
 │   │   ├── services/
-│   │   │   ├── ensemble_job_manager.py # Ensemble job state & process launcher
-│   │   │   ├── ensemble_service.py     # Soft voting & stacking runner + process entrypoint
-│   │   │   ├── execution_lock.py       # Shared lock, session_version, spawn & cancel logic
-│   │   │   ├── job_manager.py          # Training job state & process launcher
-│   │   │   ├── log_service.py          # Tail reader for logs.txt
-│   │   │   ├── session_service.py      # Job cancellation, state reset & artifact cleanup
-│   │   │   └── training_service.py     # Training runner + process entrypoint
-│   │   └── main.py                     # FastAPI app, CORS middleware & router registration
-│   └── requirements.txt                # Legacy unpinned requirements (use root requirements.txt)
+│   │   │   ├── ensemble_job_manager.py     # Ensemble job state & process launcher
+│   │   │   ├── ensemble_service.py         # Ensemble runner & spawn entrypoint
+│   │   │   ├── execution_lock.py           # Shared lock, session_version, spawn & kill
+│   │   │   ├── job_manager.py              # Training job state & process launcher
+│   │   │   ├── log_service.py              # Tail reader for logs.txt
+│   │   │   ├── session_service.py          # Cancellation, state reset & artifact cleanup
+│   │   │   └── training_service.py         # Training runner & spawn entrypoint
+│   │   └── main.py                         # FastAPI app, dynamic CORS & router setup
+│   └── requirements.txt                    # Legacy unpinned requirements
 ├── dataset/
-│   ├── data/
-│   │   └── telco.csv                   # Telecom churn dataset (7,043 rows, 50 columns)
-│   └── data_loading.py                 # CSV loader using pathlib
+│   ├── data/telco.csv                      # Telecom churn dataset (7,043 rows)
+│   └── data_loading.py                     # Dataset loader
 ├── models/
-│   ├── hyper_tunned_para.ipynb         # Notebook for inspecting tuned parameters
-│   ├── tuned_ensemble_models.pkl       # Serialized tuned models (generated at runtime)
-│   └── tuned_models_parameters.pkl     # Serialized best hyperparameters (generated at runtime)
-├── reports/                            # Evaluation report output directory
+│   ├── hyper_tunned_para.ipynb             # Parameter inspection notebook
+│   ├── tuned_ensemble_models.pkl           # Generated tuned model bundle
+│   └── tuned_models_parameters.pkl         # Generated best parameters
+├── reports/                                # Generated report outputs
 ├── src/
-│   ├── cross_validation.py             # 5-fold StratifiedKFold F1 evaluation
-│   ├── ensemble.py                     # soft_voting() and stacking_ensemble()
-│   ├── evaluation.py                   # Accuracy, Precision, Recall, F1, ROC-AUC, Confusion Matrix
-│   ├── feature_engineering.py          # Label encoding, column drops, OneHotEncoder
-│   ├── hyperparameter_tuning.py        # RandomizedSearchCV grids for 5 models
-│   ├── predict.py                      # Prediction & probability helper
-│   ├── preprocessing.py                # Constant imputation for Internet Type & Offer
-│   └── train.py                        # Training functions for 9 classifiers
-├── EC2_DEPLOYMENT.md                   # AWS EC2 (t3.small / Ubuntu 22.04+ / systemd) guide
-├── main.py                             # Standalone ML pipeline & Tee logging utilities
-└── requirements.txt                    # Pinned Python 3.11 dependencies
+│   ├── cross_validation.py                 # 5-fold StratifiedKFold F1 evaluation
+│   ├── ensemble.py                         # Soft voting & stacking classifiers
+│   ├── evaluation.py                       # Classification metrics & reports
+│   ├── feature_engineering.py              # Encoding & leakage-column drops
+│   ├── hyperparameter_tuning.py            # RandomizedSearchCV (5 models)
+│   ├── predict.py                          # Inference helper
+│   ├── preprocessing.py                    # Missing-value imputation
+│   └── train.py                            # 9 baseline model trainers
+├── EC2_DEPLOYMENT.md                       # AWS EC2 deployment guide
+├── main.py                                 # Standalone ML pipeline & Tee logging
+└── requirements.txt                        # Pinned Python 3.11 dependencies
 ```
-
----
-
-## API Reference
-
-### Health
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/health` | Returns `{"status": "healthy", "message": "Customer Churn API is running!"}` |
-
-### Training
-| Method | Path | Description |
-|---|---|---|
-| `POST` | `/api/training/start` | Starts full model training + hyperparameter tuning in a spawned child process. Returns `409` if a training or ensemble job is already running. |
-| `GET` | `/api/training/status` | Returns `{"status": "idle" \| "running" \| "completed" \| "failed", "result": ..., "error": ...}` |
-
-### Ensemble & Metrics
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/ensemble/artifacts` | Checks whether `models/tuned_ensemble_models.pkl` exists (`{"present": bool, "path": "..."}`). |
-| `POST` | `/api/ensemble/start` | Runs soft voting + stacking evaluation in a spawned child process. Returns `409` if the model artifact is missing or another job is running. |
-| `GET` | `/api/ensemble/status` | Returns `{"status": "idle" \| "running" \| "completed" \| "failed", "result": ..., "error": ...}` |
-| `GET` | `/api/metrics` | Returns serialized `soft_voting` and `stacking` metrics once ensemble evaluation completes (`409` otherwise). |
-
-### Logs
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/logs?limit=100` | Returns the most recent `limit` (`1`–`1000`) lines from `logs.txt`. |
-| `WS` | `/ws/logs` | Streams new `logs.txt` lines in real time and broadcasts `{"type": "session_reset", "status": "closed", ...}` on session reset. |
-
-### Session Lifecycle
-| Method | Path | Description |
-|---|---|---|
-| `POST` | `/api/session/close` | Terminates any active training/ensemble process, resets all in-memory state to `idle`, deletes generated `.pkl`/log/report artifacts, and notifies `/ws/logs` clients. Idempotent (`200 OK`); accepts empty/`text/plain` bodies for `sendBeacon` and `fetch(..., { keepalive: true })`. |
-| `POST` | `/api/reset` | Alias for `POST /api/session/close`. |
 
 ---
 
 ## Local Setup & Running
 
-### Prerequisites
-- **Python 3.11** (required for binary compatibility with serialized `scikit-learn==1.5.2` artifacts).
-
-### Installation
 ```bash
 git clone <your-repo-url>
 cd customer-churn-engine-backend-migration
 
 python3.11 -m venv .venv
-# Linux/macOS:
-source .venv/bin/activate
-# Windows PowerShell:
-# .\.venv\Scripts\Activate.ps1
-
+source .venv/bin/activate        # Windows: .\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### Start the FastAPI Server
-Run from the **repository root** with `--workers 1` (required because job state and process handles live in process memory, and `main.py` resolves `models/` and `logs.txt` relative to the working directory):
+### Environment Variables
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `ALLOWED_ORIGINS` | No | `""` | Comma-separated CORS origins (e.g. `https://meow.vercel.app`) |
+| `PYTHONPATH` | Recommended | `.` | Repo root path when running via `systemd` |
 
+### Start Backend API
 ```bash
 uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Interactive API docs are available at `http://localhost:8000/docs`.
-
-### Run the ML Pipeline Standalone (CLI)
+### Run Standalone ML Pipeline
 ```bash
 python main.py
 ```
 
 ---
 
-## Environment Variables
+## Known Limitations & Future Improvements
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `ALLOWED_ORIGINS` | No | `""` | Comma-separated list of extra CORS origins (e.g. `https://my-app.vercel.app,https://example.com`). Whitespace and trailing slashes are stripped automatically. |
-| `PYTHONPATH` | Recommended | `.` | Set to the repository root when running via `systemd` or outside the root directory. |
-
----
-
-## Production Deployment (AWS EC2 + Vercel)
-
-See [`EC2_DEPLOYMENT.md`](EC2_DEPLOYMENT.md) for the full AWS EC2 (`ap-south-1`, `t3.small` `x86_64`, `16 GB gp3`, `2 GB` swap) setup, `systemd` unit file, and HTTPS/WSS reverse-proxy requirements.
+- **Preprocessing Leakage (Known Limitation):** In `main.py`, `preprocessing_data(df)` is currently invoked *before* `train_test_split(...)`. Although `feature_eng(train_df, test_df)` fits encoders strictly on `train_df` after the split and `preprocessing_data()` uses constant `"Unknown"` imputation (no learned statistics), moving preprocessing strictly after the split or inside a Scikit-learn `Pipeline` is cleaner practice.
+- **Single-Worker In-Memory State:** Job states (`training_state`, `ensemble_state`) and `session_version` live in process memory, requiring `--workers 1`.
+- **Future Improvements:**
+  - Encapsulate preprocessing + feature engineering + scaling into a single serializable `ColumnTransformer` / `Pipeline`.
+  - Add decision-threshold optimization (e.g., F1/cost-sensitive thresholding) on top of calibrated probabilities.
+  - Persist experiment runs and confusion matrices to structured JSON/artifact storage for historical run comparison.
