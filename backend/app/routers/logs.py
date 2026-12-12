@@ -46,6 +46,6 @@ async def stream_logs(websocket: WebSocket):
                     position = file.tell()
                 if new_content:
                     await websocket.send_text(new_content)
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(0.3)
     except WebSocketDisconnect:
         pass

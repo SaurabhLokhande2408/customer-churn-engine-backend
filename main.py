@@ -5,6 +5,11 @@ from pathlib import Path
 from datetime import datetime
 from fastapi import FastAPI,APIRouter
 
+_ORIGINAL_STDOUT = sys.stdout
+_ORIGINAL_STDERR = sys.stderr
+_log_file_handle = None
+
+
 class Tee:
     def __init__(self, *streams):
         self.streams = streams
@@ -19,11 +24,25 @@ class Tee:
             stream.flush()
 
 
-def start_logging():
-    log_file = open("logs.txt", "a", encoding="utf-8")
+def stop_logging():
+    global _log_file_handle
+    sys.stdout = _ORIGINAL_STDOUT
+    sys.stderr = _ORIGINAL_STDERR
+    if _log_file_handle is not None:
+        try:
+            _log_file_handle.flush()
+        finally:
+            _log_file_handle.close()
+            _log_file_handle = None
 
-    sys.stdout = Tee(sys.__stdout__, log_file)
-    sys.stderr = Tee(sys.__stderr__, log_file)
+
+def start_logging():
+    global _log_file_handle
+    stop_logging()
+    _log_file_handle = open("logs.txt", "a", encoding="utf-8")
+
+    sys.stdout = Tee(_ORIGINAL_STDOUT, _log_file_handle)
+    sys.stderr = Tee(_ORIGINAL_STDERR, _log_file_handle)
 
     print("\n" + "=" * 70)
     print(f"Experiment started: {datetime.now()}")
@@ -73,8 +92,14 @@ from warnings import filterwarnings
 filterwarnings('ignore')
 
 def training_of_models():
-
     start_logging()
+    try:
+        return _training_of_models()
+    finally:
+        stop_logging()
+
+
+def _training_of_models():
 
    
 

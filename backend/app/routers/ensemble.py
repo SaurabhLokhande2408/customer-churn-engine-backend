@@ -36,7 +36,7 @@ def start_ensemble_endpoint():
     if not started:
         raise HTTPException(
             status_code=409,
-            detail="Ensemble execution is already running."
+            detail="Another training or ensemble job is currently running. Please wait until it finishes."
         )
     return {
         "message": "Ensemble execution started successfully",

@@ -1,4 +1,5 @@
 
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.routers import ensemble, training
@@ -18,6 +19,15 @@ origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000"
 ]
+
+extra_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+for origin in extra_origins:
+    if origin not in origins:
+        origins.append(origin)
 
 app.add_middleware(
     CORSMiddleware,

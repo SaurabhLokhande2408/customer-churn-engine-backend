@@ -1,13 +1,16 @@
-fastapi
-uvicorn[standard]
-pydantic
+# Web API & ASGI Server
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+pydantic==2.14.3
 
-numpy
-pandas
-scikit-learn
-xgboost
-catboost
-lightgbm
-matplotlib
-seaborn
-joblib
+# Core Data & Serialization (pinned to match models/*.pkl)
+numpy==1.26.4
+pandas==2.2.3
+scipy==1.11.4
+scikit-learn==1.5.2
+joblib==1.4.2
+
+# Gradient Boosting Models (pinned to match models/*.pkl)
+xgboost==3.2.0
+lightgbm==4.6.0
+catboost==1.2.10

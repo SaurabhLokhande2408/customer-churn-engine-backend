@@ -15,7 +15,7 @@ def start_training_endpoint():
     if not started:
         raise HTTPException(
             status_code=409,
-            detail="Training is already running."
+            detail="Another training or ensemble job is currently running. Please wait until it finishes."
         )
     return {
         "message": "Training started successfully",
